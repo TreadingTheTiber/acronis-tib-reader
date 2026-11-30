@@ -35,10 +35,8 @@ Inline records are detected during a forward walk of the block stream:
 
   - A normal data block is `[preamble_len B preamble][zlib]` where the
     zlib stream begins at +preamble_len with magic `78 01`.
-  - An inline metadata record begins with `0x11` or `0x13` (a small TLV
-    length prefix) followed by `78 01` somewhere in the next ~32 bytes
-    BUT NOT at exactly +preamble_len (which would be a normal block whose
-    preamble first byte happens to be 0x11/0x13).
+  - An inline metadata record begins with its TLV length (observed values:
+    `0x11`, `0x12`, `0x13`) followed by the TLV and then `78 01`.
 
 The walker reads each record's preamble + zlib header, consumes the zlib
 stream via `zlib.decompressobj` to discover its compressed length (we
@@ -73,11 +71,10 @@ LEGACY_CLUSTER_SIZE = 4096
 LEGACY_BLOCK_SIZE = LEGACY_CLUSTERS_PER_BLOCK * LEGACY_CLUSTER_SIZE  # 262144
 
 # Inline-metadata first-byte heuristic. The byte is the `L` prefix on the
-# inline record's TLV section; in TI 2014/15/16 we observe 0x11 and 0x13.
-INLINE_TLV_FIRST_BYTES = (0x11, 0x13)
+# inline record's TLV section.
+INLINE_TLV_FIRST_BYTES = (0x11, 0x12, 0x13)
 
-# Look-ahead window when locating the `78 01` zlib magic inside an inline
-# TLV header. 32 is generous; observed forms are 18 or 20 bytes.
+# Look-ahead window for the TLV header and the following zlib signature.
 INLINE_TLV_SCAN_WINDOW = 32
 
 
@@ -115,20 +112,20 @@ def _looks_like_inline_metadata(head: bytes, preamble_len: int) -> int:
     """If `head` starts with the inline-metadata signature, return the
     file-offset (within `head`) of the `78 01` zlib magic. Else return -1.
 
-    A normal data block has its zlib magic at exactly `+preamble_len`; an
-    inline metadata record places the zlib magic somewhere ELSE in the
-    first ~32 bytes (and always after a small TLV section).
+    A normal data block starts its zlib stream at `+preamble_len`. An
+    inline record starts its stream immediately after the declared TLV.
     """
     if not head or head[0] not in INLINE_TLV_FIRST_BYTES:
         return -1
-    limit = min(INLINE_TLV_SCAN_WINDOW, len(head) - 1)
-    for i in range(2, limit):
-        if head[i] == 0x78 and head[i + 1] == 0x01:
-            if i == preamble_len:
-                # Just a normal block whose preamble starts with 0x11/0x13
-                return -1
-            return i
-    return -1
+    if head[preamble_len : preamble_len + 2] == b"\x78\x01":
+        return -1
+    zoff = 1 + head[0]
+    if head[zoff : zoff + 2] != b"\x78\x01":
+        return -1
+    tags = _parse_tlv_u16(head[1:zoff])
+    if not any(tag == 6 and 0 < length <= 8 for tag, length, _ in tags):
+        return -1
+    return zoff
 
 
 def _consume_zlib_stream(f, max_extra: int = 1 << 22) -> Tuple[int, bytes]:
@@ -211,6 +208,7 @@ def decode_inline_chunkmap(f, md_offset: int) -> Tuple[dict, List[Tuple[int, int
 def discover_inline_chunkmaps_legacy(
     tib_path: str,
     *,
+    data_start: int = DATA_START,
     progress: bool = False,
 ) -> Tuple[List[int], int, int]:
     """Walk the legacy block stream forward, discovering all inline
@@ -221,9 +219,9 @@ def discover_inline_chunkmaps_legacy(
     `[u8 L]` length-prefix byte, in order. Geometry (clusters_per_block,
     preamble_len) is read from the first inline record's TLV.
 
-    Implementation: starts at file offset 32, reads `preamble_len`-byte
+    Implementation: starts at `data_start`, reads `preamble_len`-byte
     preambles and zlib stream lengths via `decompressobj`, recognising
-    inline metadata records by the `0x11`/`0x13` first-byte heuristic.
+    inline metadata records by their length-prefixed TLV.
     Stops when encountering an inline metadata record that is the LAST
     one (no further valid block preamble follows within the lookahead
     window).
@@ -237,7 +235,7 @@ def discover_inline_chunkmaps_legacy(
     geometry_locked = False
 
     with open(tib_path, "rb") as f:
-        cur = DATA_START
+        cur = data_start
         last_pct = -1
         while cur < file_size:
             f.seek(cur)

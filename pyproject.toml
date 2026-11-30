@@ -30,6 +30,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+tibx = ["zstandard", "lz4", "cryptography>=41"]
 fuse = ["fusepy>=3.0"]
 winfsp = ["winfspy>=0.8"]
 fast = ["numpy>=1.20"]

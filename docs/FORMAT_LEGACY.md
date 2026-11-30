@@ -124,6 +124,23 @@ described below.
 
 ## Inline `SequentialChunkMap` records
 
+Some NTFS backups use a 12-byte envelope beginning with `B4 6E 68 44`
+and ending with a footer signature of `B4 31 96 17`. For the observed
+single-volume variant, map offsets are relative to byte 12 and a backup
+can contain a separate map for each partition. Build each partition index
+independently using the file offset of its complete map record:
+
+```sh
+tib index backup.tib --legacy-map-offset MAP_OFFSET --out partition.idx
+tib ls backup.tib --index partition.idx
+tib extract backup.tib --index partition.idx 'path/to/file' -o recovered-file
+```
+
+The offset points to the map's TLV length byte. The reader checks the
+envelope, map geometry, block bounds and the partition's NTFS boot sector.
+Finding the map offsets and reconstructing split or incremental backups
+are outside this mode.
+
 The legacy chunk map is **split into multiple inline records interleaved with
 the block stream**, each describing the blocks **preceding** it. There is no
 single dedicated chunk-map region.
@@ -193,10 +210,10 @@ volume, including sparse runs.)
 
 1. Start at `data_start = 32`. Each step: read 8 bytes (preamble), then a
    zlib stream (use `decompressobj` and stop at `eof`).
-2. After each zlib stream, peek the next byte. If it is a small u8 in
-   `[8..32]` and a `78 01` zlib magic appears within ~24 bytes, the record
-   is an inline `SequentialChunkMap`: parse `[u8 L][L bytes TLV][zlib]`,
-   inflate, decode records, advance past the inline record.
+2. After each zlib stream, check for a length-prefixed TLV with a
+   record-count tag and a `78 01` zlib header at exactly `1 + L`.
+   Observed TLV lengths are `0x11`, `0x12` and `0x13`, depending on the
+   encoded field widths. Inflate and decode the map, then advance past it.
 3. Otherwise treat the next byte as the start of another block preamble.
 
 Validation: any candidate preamble must decompress cleanly to a multiple of

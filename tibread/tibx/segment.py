@@ -23,7 +23,6 @@ import struct
 from dataclasses import dataclass
 from typing import Optional
 
-import zstandard as zstd
 
 from .format import (
     COMP_NONE,
@@ -255,7 +254,17 @@ def decompress_segment(
             f"which is not a known compression variant"
         )
 
-    decompressor = zstd.ZstdDecompressor()
+    try:
+        import zstandard
+    except ModuleNotFoundError as exc:
+        if exc.name != "zstandard":
+            raise
+        raise ValueError(
+            "Zstandard-compressed .tibx data requires the 'zstandard' "
+            "package. Install acronis-tib-reader with the [tibx] extra."
+        ) from exc
+
+    decompressor = zstandard.ZstdDecompressor()
     plaintext = decompressor.decompress(raw, max_output_size=seg.length)
     if len(plaintext) != seg.length:
         raise IOError(
