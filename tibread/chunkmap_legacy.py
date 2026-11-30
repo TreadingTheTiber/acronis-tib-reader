@@ -208,6 +208,7 @@ def decode_inline_chunkmap(f, md_offset: int) -> Tuple[dict, List[Tuple[int, int
 def discover_inline_chunkmaps_legacy(
     tib_path: str,
     *,
+    data_start: int = DATA_START,
     progress: bool = False,
 ) -> Tuple[List[int], int, int]:
     """Walk the legacy block stream forward, discovering all inline
@@ -218,7 +219,7 @@ def discover_inline_chunkmaps_legacy(
     `[u8 L]` length-prefix byte, in order. Geometry (clusters_per_block,
     preamble_len) is read from the first inline record's TLV.
 
-    Implementation: starts at file offset 32, reads `preamble_len`-byte
+    Implementation: starts at `data_start`, reads `preamble_len`-byte
     preambles and zlib stream lengths via `decompressobj`, recognising
     inline metadata records by their length-prefixed TLV.
     Stops when encountering an inline metadata record that is the LAST
@@ -234,7 +235,7 @@ def discover_inline_chunkmaps_legacy(
     geometry_locked = False
 
     with open(tib_path, "rb") as f:
-        cur = DATA_START
+        cur = data_start
         last_pct = -1
         while cur < file_size:
             f.seek(cur)

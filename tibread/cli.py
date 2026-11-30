@@ -29,7 +29,7 @@ from pathlib import Path
 
 from . import __version__
 from .reader import TibReader
-from .indexer import build_index, open_tib
+from .indexer import build_index, build_legacy_v2_partition_index, open_tib
 
 
 def cmd_info(args):
@@ -37,13 +37,9 @@ def cmd_info(args):
     from .verify import compute_header_adler32
 
     tib = Path(args.tib)
-    # Validate format up-front so unsupported variants (.tibx, fs-mode,
-    # very-legacy) fail with a clean single-line error instead of partial
-    # output. compute_header_adler32 raises UnsupportedTibFormat on .tibx
-    # and unknown magics; detect_format_era covers very-legacy.
-    ok, stored, computed = compute_header_adler32(str(tib))
-    print(f"tib file: {tib}  ({tib.stat().st_size:,} bytes)")
     era = detect_format_era(str(tib))
+    header_checksum = None if era == "legacy-v2-ntfs" else compute_header_adler32(str(tib))
+    print(f"tib file: {tib}  ({tib.stat().st_size:,} bytes)")
     print(f"  format era: {era}")
     if era == "modern":
         chunkmap_off, chunkmap_size = discover_chunkmap_offset(str(tib))
@@ -51,10 +47,14 @@ def cmd_info(args):
     else:
         print(f"  chunk-map: inline (multiple SequentialChunkMap records "
               f"interleaved with the block stream)")
-    print(f"  header Adler32: stored={stored:08X} computed={computed:08X} {'OK' if ok else 'MISMATCH'}")
+    if header_checksum is None:
+        print("  header: 12-byte legacy envelope without an Adler32 field")
+    else:
+        ok, stored, computed = header_checksum
+        print(f"  header Adler32: stored={stored:08X} computed={computed:08X} {'OK' if ok else 'MISMATCH'}")
 
     # Build (or load) index, then show partition stats
-    idx_path = build_index(tib, progress=args.verbose)
+    idx_path = build_index(tib, args.index, progress=args.verbose)
     r = TibReader(str(tib), str(idx_path), cache_blocks=4)
     if r.partition_size >= 1024 ** 4:
         size_str = f"{r.partition_size / 1024**4:.2f} TiB"
@@ -79,7 +79,17 @@ def cmd_info(args):
 
 
 def cmd_index(args):
-    out = build_index(args.tib, args.out, force=args.force, progress=True)
+    if args.legacy_map_offset is None:
+        out = build_index(args.tib, args.out, force=args.force, progress=True)
+    else:
+        if not args.out:
+            raise ValueError("--legacy-map-offset requires --out for the partition index")
+        out = Path(args.out)
+        if out.exists() and not args.force:
+            raise ValueError("partition index already exists; choose a new --out or pass --force")
+        out = build_legacy_v2_partition_index(
+            Path(args.tib), out, args.legacy_map_offset, progress=True
+        )
     print(f"index written: {out}")
     return 0
 
@@ -92,7 +102,7 @@ def cmd_verify(args):
 
 
 def cmd_ls(args):
-    vol = open_tib(args.tib, progress=args.verbose)
+    vol = open_tib(args.tib, index_path=args.index, progress=args.verbose)
     path = args.path or "/"
     for fe in vol.list_dir(path):
         kind = "d" if fe.is_dir else "-"
@@ -102,7 +112,7 @@ def cmd_ls(args):
 
 
 def cmd_extract(args):
-    vol = open_tib(args.tib, progress=args.verbose)
+    vol = open_tib(args.tib, index_path=args.index, progress=args.verbose)
     out = Path(args.out) if args.out else Path(args.path.replace("\\", "/")).name
     data = vol.read_file(args.path)
     out.write_bytes(data)
@@ -822,12 +832,15 @@ def main(argv=None):
     ap = sub.add_parser("info", help="Show .tib structure summary.")
     ap.add_argument("tib")
     ap.add_argument("--ntfs", action="store_true", help="Also probe NTFS MFT.")
+    ap.add_argument("--index", help="Path to a prebuilt partition index.")
     ap.set_defaults(func=cmd_info)
 
     ap = sub.add_parser("index", help="Build the partition-direct index.")
     ap.add_argument("tib")
     ap.add_argument("--out", help="Output path (default: <tib>.idx).")
     ap.add_argument("--force", action="store_true", help="Rebuild even if cached.")
+    ap.add_argument("--legacy-map-offset", type=lambda value: int(value, 0),
+                    help="File offset of an NTFS partition map in a 12-byte legacy envelope.")
     ap.set_defaults(func=cmd_index)
 
     ap = sub.add_parser("verify", help="Validate volume-header Adler32.")
@@ -837,12 +850,14 @@ def main(argv=None):
     ap = sub.add_parser("ls", help="List files in the .tib's filesystem.")
     ap.add_argument("tib")
     ap.add_argument("path", nargs="?", default="")
+    ap.add_argument("--index", help="Path to a prebuilt partition index.")
     ap.set_defaults(func=cmd_ls)
 
     ap = sub.add_parser("extract", help="Extract a single file.")
     ap.add_argument("tib")
     ap.add_argument("path", help="Path within the .tib's filesystem.")
     ap.add_argument("-o", "--out", help="Output path (default: basename of source).")
+    ap.add_argument("--index", help="Path to a prebuilt partition index.")
     ap.set_defaults(func=cmd_extract)
 
     ap = sub.add_parser(

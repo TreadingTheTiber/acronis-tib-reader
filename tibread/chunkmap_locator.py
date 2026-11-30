@@ -86,11 +86,15 @@ hardcoded constants.
 from __future__ import annotations
 import os
 import struct
+import zlib
 from typing import Tuple
 
 VOLUME_MAGIC = 0xA2B924CE
 TRAILER_SECTOR = bytes.fromhex("2B8AE194")
 TRAILER_FS = bytes.fromhex("2C8AE194")
+LEGACY_V2_MAGIC = b"\xb4\x6e\x68\x44"
+LEGACY_V2_TRAILER = b"\xb4\x31\x96\x17"
+LEGACY_V2_DATA_START = 12
 
 
 class UnsupportedTibFormat(ValueError):
@@ -307,8 +311,38 @@ def _read_trailer(f, file_size: int) -> Tuple[int, int, int, int]:
     return data_start, slice_size, meta_offset, trailer_size
 
 
+def _is_legacy_v2_ntfs(tib_path: str) -> bool:
+    """Recognize the 12-byte envelope containing a legacy NTFS block stream."""
+    with open(tib_path, "rb") as stream:
+        header = stream.read(LEGACY_V2_DATA_START)
+        if not header.startswith(LEGACY_V2_MAGIC) or len(header) != LEGACY_V2_DATA_START:
+            return False
+        if int.from_bytes(header[8:12], "little") != 1:
+            return False
+        stream.seek(-4, os.SEEK_END)
+        if stream.read(4) != LEGACY_V2_TRAILER:
+            return False
+        stream.seek(LEGACY_V2_DATA_START)
+        bitmap = int.from_bytes(stream.read(8), "little")
+        if not bitmap & 1:
+            return False
+        try:
+            decoder = zlib.decompressobj()
+            block = decoder.decompress(stream.read(320 * 1024), 256 * 1024 + 1)
+        except zlib.error:
+            return False
+    expected_size = bin(bitmap).count("1") * 4096
+    return (
+        decoder.eof
+        and len(block) == expected_size
+        and block[3:11] == b"NTFS    "
+        and block[11:14] == b"\x00\x02\x08"
+        and block[510:512] == b"\x55\xaa"
+    )
+
+
 def detect_format_era(tib_path: str) -> str:
-    """Returns 'modern' or 'legacy'.
+    """Returns 'modern', 'legacy', or 'legacy-v2-ntfs'.
 
     Detection strategy mirrors product.bin's FUN_08973290: the legacy
     sector-mode `.tib` (TI 2014/2015/2016 era) does NOT carry a modern
@@ -321,6 +355,8 @@ def detect_format_era(tib_path: str) -> str:
     locator, and the locator's 13-byte signature is the visible
     fingerprint.
     """
+    if _is_legacy_v2_ntfs(tib_path):
+        return "legacy-v2-ntfs"
     try:
         _modern_chunkmap_offset(tib_path)
         return "modern"
