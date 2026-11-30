@@ -30,6 +30,7 @@ cd acronis-tib-reader
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .                  # core, exposes the `tib` command
+pip install -e '.[tibx]'          # codecs and encryption support for .tibx
 pip install -e '.[fuse]'          # + Linux FUSE mount support
 pip install -e '.[winfsp]'        # + Windows WinFsp mount support
 pip install -e '.[fast]'          # + numpy for ~5× faster index builds

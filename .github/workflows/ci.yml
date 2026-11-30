@@ -43,4 +43,4 @@ jobs:
         # Only the synthetic-input tests are runnable in CI.  The
         # `tools/tests/extract_magic_check.py` script needs real `.tib`
         # files and is intentionally excluded.
-        run: pytest tools/tests/test_compression.py -v
+        run: python -m pytest tools/tests/test_compression.py tools/tests/test_chunkmap_legacy.py -v
